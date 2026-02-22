@@ -23,28 +23,48 @@ import {
   initializeSystemSettings,
   type SystemSettings as Settings
 } from '../../utils/systemSettingsStorage';
+
+// ── ADD these imports at the top ──────────────────────────────────────────────
+import {
+  getDeviceInfo,
+  saveDeviceInfo,
+  getAllFingerprints,
+  isSerialSupported,
+  sendSerialCommand,
+  parseStatusResponse,
+  type BiometricDeviceInfo,
+} from '../../utils/biometricsStorage'; // adjust path as needed
+
 import { migrateOvertimeSettings, syncOvertimeRatesWithSystemSettings } from '../../utils/migrateOvertimeSettings';
 import { LeaveLimitSettingsContent } from './LeaveLimitSettingsContent';
 
 type TabType = 'general' | 'leave-limits' | 'payroll-attendance';
 
 function SystemSettingsPage() {
-  const [activeTab, setActiveTab] = useState<TabType>('general');
-  const [hasChanges, setHasChanges] = useState(false);
-  const [settings, setSettings] = useState<Settings>(getSystemSettings());
-  const [storageSize, setStorageSize] = useState(0);
 
-  useEffect(() => {
-    initializeSystemSettings();
-    
-    // ✅ Migrate old overtime structure to new structure
-    migrateOvertimeSettings();
-    
-    // ✅ Reload settings after migration
-    setSettings(getSystemSettings());
-    
-    setStorageSize(calculateStorageSize());
-  }, []);
+  const [activeTab, setActiveTab] = useState<TabType>('general');
+const [hasChanges, setHasChanges] = useState(false);
+const [settings, setSettings] = useState<Settings>(getSystemSettings());
+const [storageSize, setStorageSize] = useState(0);
+
+// ✅ NEW: Biometric state from localStorage
+const [deviceInfo, setDeviceInfo] = useState<BiometricDeviceInfo>(getDeviceInfo());
+const [enrolledCount, setEnrolledCount] = useState(getAllFingerprints().length);
+const [isTesting, setIsTesting] = useState(false);
+
+
+// ── REPLACE useEffect ─────────────────────────────────────────────────────────
+
+useEffect(() => {
+  initializeSystemSettings();
+  migrateOvertimeSettings();
+  setSettings(getSystemSettings());
+  setStorageSize(calculateStorageSize());
+
+  // ✅ Load biometric state from localStorage
+  setDeviceInfo(getDeviceInfo());
+  setEnrolledCount(getAllFingerprints().length);
+}, []);
 
   const handleInputChange = () => {
     setHasChanges(true);
@@ -67,11 +87,48 @@ function SystemSettingsPage() {
     }
   };
 
-  const handleTestBiometric = () => {
-    toast.success('Biometric Connection Successful!', {
-      description: `Device IP: ${settings.biometric.ipAddress}:${settings.biometric.port} | Model: ZKTeco F18 | Enrolled users: 150`
+// ── REPLACE handleTestBiometric ───────────────────────────────────────────────
+
+const handleTestBiometric = async () => {
+  if (!isSerialSupported()) {
+    toast.error('Web Serial Not Supported', {
+      description: 'Use Chrome or Edge browser for biometric connection.'
     });
-  };
+    return;
+  }
+
+  setIsTesting(true);
+  try {
+    const { raw } = await sendSerialCommand(deviceInfo.baudRate, 'PING\n', 8000);
+    const parsed = parseStatusResponse(raw);
+
+    if (parsed.ok) {
+      const updated: Partial<BiometricDeviceInfo> = {
+        status: 'connected',
+        lastTested: new Date().toISOString(),
+        firmwareVersion: parsed.firmware,
+        enrolledCount: parsed.enrolled,
+      };
+      saveDeviceInfo(updated);
+      setDeviceInfo(getDeviceInfo());
+      setEnrolledCount(getAllFingerprints().length);
+
+      toast.success('Biometric Connection Successful!', {
+        description: `Firmware: ${parsed.firmware} | Enrolled: ${parsed.enrolled} templates`
+      });
+    } else {
+      saveDeviceInfo({ status: 'error', lastTested: new Date().toISOString() });
+      setDeviceInfo(getDeviceInfo());
+      toast.error('Device responded with error', { description: raw });
+    }
+  } catch (err: any) {
+    saveDeviceInfo({ status: 'error', lastTested: new Date().toISOString() });
+    setDeviceInfo(getDeviceInfo());
+    toast.error('Connection Failed', { description: err?.message ?? 'Unknown error' });
+  } finally {
+    setIsTesting(false);
+  }
+};
 
   const handleBackupNow = () => {
     const timestamp = new Date().toLocaleString('en-US', {
@@ -159,82 +216,126 @@ function SystemSettingsPage() {
           {activeTab === 'general' && (
             <div className="space-y-6">
               {/* Biometric Device Settings */}
-              <div>
-                <div className="flex items-center gap-3 mb-4">
-                  <Wifi className="w-6 h-6 text-blue-400" />
-                  <h3 className="text-white">Biometric Device Integration</h3>
-                </div>
+// ── REPLACE the entire "Biometric Device Settings" JSX section ────────────────
 
-                <div className="space-y-4">
-                  <div className="p-4 bg-gray-800/50 rounded-lg">
-                    <div className="flex items-center justify-between mb-3">
-                      <div>
-                        <h4 className="text-white mb-1">Device Status</h4>
-                        <p className="text-gray-400 text-sm">ZKTeco F18 Fingerprint Scanner</p>
-                      </div>
-                      <span className={`px-3 py-1 rounded-full text-sm border ${
-                        settings.biometric.connected
-                          ? 'bg-green-500/10 text-green-400 border-green-500/30'
-                          : 'bg-red-500/10 text-red-400 border-red-500/30'
-                      }`}>
-                        {settings.biometric.connected ? 'Connected' : 'Disconnected'}
-                      </span>
-                    </div>
-                  </div>
+<div>
+  <div className="flex items-center gap-3 mb-4">
+    <Wifi className="w-6 h-6 text-blue-400" />
+    <h3 className="text-white">Biometric Device Integration</h3>
+  </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <label className="block text-sm text-gray-400 mb-2">Device IP Address</label>
-                      <input
-                        type="text"
-                        value={settings.biometric.ipAddress}
-                        onChange={(e) => {
-                          setSettings(prev => ({
-                            ...prev,
-                            biometric: { ...prev.biometric, ipAddress: e.target.value }
-                          }));
-                          handleInputChange();
-                        }}
-                        autoComplete="off"
-                        className="w-full bg-[#0f1729] border border-gray-700 rounded-lg px-4 py-2 text-white focus:border-blue-500 focus:outline-none"
-                        placeholder="192.168.1.100"
-                      />
-                    </div>
+  <div className="space-y-4">
+    {/* Status card */}
+    <div className="p-4 bg-gray-800/50 rounded-lg">
+      <div className="flex items-center justify-between mb-3">
+        <div>
+          <h4 className="text-white mb-1">Device Status</h4>
+          <p className="text-gray-400 text-sm">
+            Arduino + Adafruit Fingerprint Sensor (AS608/R307)
+          </p>
+          {deviceInfo.firmwareVersion && (
+            <p className="text-gray-500 text-xs mt-1">Firmware: {deviceInfo.firmwareVersion}</p>
+          )}
+        </div>
+        <span className={`px-3 py-1 rounded-full text-sm border ${
+          deviceInfo.status === 'connected'
+            ? 'bg-green-500/10 text-green-400 border-green-500/30'
+            : deviceInfo.status === 'error'
+            ? 'bg-red-500/10 text-red-400 border-red-500/30'
+            : 'bg-yellow-500/10 text-yellow-400 border-yellow-500/30'
+        }`}>
+          {deviceInfo.status === 'connected' ? 'Connected'
+            : deviceInfo.status === 'error' ? 'Error'
+            : 'Unknown'}
+        </span>
+      </div>
 
-                    <div>
-                      <label className="block text-sm text-gray-400 mb-2">Port Number</label>
-                      <input
-                        type="text"
-                        value={settings.biometric.port}
-                        onChange={(e) => {
-                          setSettings(prev => ({
-                            ...prev,
-                            biometric: { ...prev.biometric, port: e.target.value }
-                          }));
-                          handleInputChange();
-                        }}
-                        autoComplete="off"
-                        className="w-full bg-[#0f1729] border border-gray-700 rounded-lg px-4 py-2 text-white focus:border-blue-500 focus:outline-none"
-                        placeholder="4370"
-                      />
-                    </div>
-                  </div>
+      {/* Stats row */}
+      <div className="grid grid-cols-3 gap-3 mt-3">
+        <div className="p-2 bg-gray-900/50 rounded text-center">
+          <p className="text-gray-400 text-xs">Enrolled</p>
+          <p className="text-white font-bold">{enrolledCount}</p>
+        </div>
+        <div className="p-2 bg-gray-900/50 rounded text-center">
+          <p className="text-gray-400 text-xs">Baud Rate</p>
+          <p className="text-white font-bold">{deviceInfo.baudRate}</p>
+        </div>
+        <div className="p-2 bg-gray-900/50 rounded text-center">
+          <p className="text-gray-400 text-xs">Last Tested</p>
+          <p className="text-white text-xs">
+            {deviceInfo.lastTested
+              ? new Date(deviceInfo.lastTested).toLocaleTimeString()
+              : '—'}
+          </p>
+        </div>
+      </div>
+    </div>
 
-                  <button
-                    onClick={handleTestBiometric}
-                    className="flex items-center gap-2 px-4 py-2 bg-blue-500/10 hover:bg-blue-500/20 text-blue-400 rounded-lg transition-colors border border-blue-500/30"
-                  >
-                    <Wifi className="w-5 h-5" />
-                    Test Connection
-                  </button>
+    {/* Baud Rate */}
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div>
+        <label className="block text-sm text-gray-400 mb-2">Baud Rate</label>
+        <select
+          value={deviceInfo.baudRate}
+          onChange={(e) => {
+            const updated = { baudRate: parseInt(e.target.value) };
+            saveDeviceInfo(updated);
+            setDeviceInfo(getDeviceInfo());
+            handleInputChange();
+          }}
+          className="w-full bg-[#0f1729] border border-gray-700 rounded-lg px-4 py-2 text-white focus:border-blue-500 focus:outline-none"
+        >
+          <option value={9600}>9600</option>
+          <option value={57600}>57600</option>
+          <option value={115200}>115200</option>
+        </select>
+        <p className="text-gray-400 text-xs mt-1">AS608/R307 default: 57600</p>
+      </div>
 
-                  <div className="p-3 bg-blue-500/10 rounded-lg border border-blue-500/30">
-                    <p className="text-blue-400 text-sm">
-                      ℹ️ Biometric device is used for employee clock-in/out. Ensure device is on the same network and accessible.
-                    </p>
-                  </div>
-                </div>
-              </div>
+      <div>
+        <label className="block text-sm text-gray-400 mb-2">Port Name (info only)</label>
+        <input
+          type="text"
+          value={deviceInfo.portName}
+          onChange={(e) => {
+            saveDeviceInfo({ portName: e.target.value });
+            setDeviceInfo(getDeviceInfo());
+            handleInputChange();
+          }}
+          placeholder="e.g. COM3 or /dev/ttyUSB0"
+          className="w-full bg-[#0f1729] border border-gray-700 rounded-lg px-4 py-2 text-white focus:border-blue-500 focus:outline-none"
+        />
+        <p className="text-gray-400 text-xs mt-1">Web Serial picks the port via browser dialog</p>
+      </div>
+    </div>
+
+    <button
+      onClick={handleTestBiometric}
+      disabled={isTesting}
+      className="flex items-center gap-2 px-4 py-2 bg-blue-500/10 hover:bg-blue-500/20 text-blue-400 rounded-lg transition-colors border border-blue-500/30 disabled:opacity-50 disabled:cursor-not-allowed"
+    >
+      {isTesting
+        ? <RefreshCw className="w-5 h-5 animate-spin" />
+        : <Wifi className="w-5 h-5" />}
+      {isTesting ? 'Connecting...' : 'Test Connection (PING)'}
+    </button>
+
+    {!isSerialSupported() && (
+      <div className="p-3 bg-yellow-500/10 rounded-lg border border-yellow-500/30">
+        <p className="text-yellow-400 text-sm">
+          ⚠️ Web Serial API not detected. Use <strong>Chrome</strong> or <strong>Edge</strong> for biometric features.
+        </p>
+      </div>
+    )}
+
+    <div className="p-3 bg-blue-500/10 rounded-lg border border-blue-500/30">
+      <p className="text-blue-400 text-sm">
+        ℹ️ Connect your Arduino via USB, then click <strong>Test Connection</strong>. The browser will prompt you to select the COM port.
+        Biometric enrollment data is stored locally in your browser.
+      </p>
+    </div>
+  </div>
+</div>
 
               {/* Database Backup & Maintenance */}
               <div className="pt-6 border-t border-gray-700">
